@@ -1,0 +1,6 @@
+{
+  "name": "دار الهدى للتحفيظ",
+  "description": "تطبيق ويب تقدمي (PWA) لإدارة مركز تحفيظ القرآن الكريم، متابعة الحفظ والحضور والرسوم والإشعارات للمدير وأولياء الأمور.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

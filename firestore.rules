@@ -1,0 +1,621 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Hardened Global Primitives
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Single primary admin check: atomic /settings/admin_lock OR console-only /admins/{uid}
+    function isAdmin() {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/settings/admin_lock)
+          && get(/databases/$(database)/documents/settings/admin_lock).data.adminUid == request.auth.uid)
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMonthStr(m) {
+      return m is string && m.size() == 7 && m.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isValidEmail(e) {
+      return e is string && e.size() >= 3 && e.size() <= 160 && e.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidAdminLock(data) {
+      return data.keys().hasAll(['adminUid', 'email', 'locked', 'createdAt'])
+        && data.keys().hasOnly(['adminUid', 'email', 'locked', 'createdAt'])
+        && isValidId(data.adminUid)
+        && isValidEmail(data.email)
+        && data.locked == true
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCenterSettings(data) {
+      return data.keys().hasAll(['centerName', 'phone', 'address', 'defaultMonthlyFee', 'announcement', 'updatedAt'])
+        && data.keys().hasOnly(['centerName', 'phone', 'address', 'defaultMonthlyFee', 'announcement', 'updatedAt'])
+        && data.centerName is string && data.centerName.size() >= 1 && data.centerName.size() <= 160
+        && data.phone is string && data.phone.size() <= 32
+        && data.address is string && data.address.size() <= 200
+        && data.defaultMonthlyFee is number && data.defaultMonthlyFee >= 0 && data.defaultMonthlyFee <= 100000
+        && data.announcement is string && data.announcement.size() <= 500
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidEmail(data.email)
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (data.role == 'admin' || data.role == 'parent')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParentRecord(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'phone', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidEmail(data.email)
+        && data.phone is string && data.phone.size() <= 32
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll(['name', 'phone', 'email', 'specialization', 'notes', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'email', 'specialization', 'notes', 'isActive', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() <= 32
+        && data.email is string && data.email.size() <= 160
+        && data.specialization is string && data.specialization.size() <= 120
+        && data.notes is string && data.notes.size() <= 300
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCircle(data) {
+      return data.keys().hasAll(['name', 'teacherName', 'schedule', 'monthlyFeeDefault', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'teacherName', 'teacherId', 'schedule', 'monthlyFeeDefault', 'isActive', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.teacherName is string && data.teacherName.size() <= 120
+        && (!('teacherId' in data) || (data.teacherId is string && data.teacherId.size() <= 128))
+        && data.schedule is string && data.schedule.size() <= 160
+        && data.monthlyFeeDefault is number && data.monthlyFeeDefault >= 0 && data.monthlyFeeDefault <= 100000
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll([
+          'name', 'circleId', 'circleName', 'parentUid', 'parentName',
+          'monthlyFee', 'isExempt', 'exemptReason', 'enrollmentDate',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'circleId', 'circleName', 'parentUid', 'parentName',
+          'monthlyFee', 'isExempt', 'exemptReason', 'enrollmentDate',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidId(data.circleId)
+        && data.circleName is string && data.circleName.size() >= 1 && data.circleName.size() <= 120
+        && isValidId(data.parentUid)
+        && data.parentName is string && data.parentName.size() <= 120
+        && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 100000
+        && data.isExempt is bool
+        && data.exemptReason is string && data.exemptReason.size() <= 200
+        && isValidDateStr(data.enrollmentDate)
+        && (data.status == 'active' || data.status == 'inactive')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'studentId', 'studentName', 'circleId', 'parentUid',
+          'date', 'month', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'studentName', 'circleId', 'parentUid',
+          'date', 'month', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isValidId(data.circleId)
+        && isValidId(data.parentUid)
+        && isValidDateStr(data.date)
+        && isValidMonthStr(data.month)
+        && (data.status == 'present' || data.status == 'absent' || data.status == 'late' || data.status == 'excused')
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFee(data) {
+      return data.keys().hasAll([
+          'studentId', 'studentName', 'circleId', 'parentUid',
+          'month', 'amountDue', 'amountPaid', 'isExempt', 'exemptReason',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'studentName', 'circleId', 'parentUid',
+          'month', 'amountDue', 'amountPaid', 'isExempt', 'exemptReason',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isValidId(data.circleId)
+        && isValidId(data.parentUid)
+        && isValidMonthStr(data.month)
+        && data.amountDue is number && data.amountDue >= 0 && data.amountDue <= 100000
+        && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 100000
+        && data.isExempt is bool
+        && data.exemptReason is string && data.exemptReason.size() <= 200
+        && (data.status == 'paid' || data.status == 'partial' || data.status == 'unpaid' || data.status == 'exempt')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'feeId', 'studentId', 'studentName', 'parentUid',
+          'month', 'amount', 'paymentDate', 'method',
+          'receiptNumber', 'notes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'feeId', 'studentId', 'studentName', 'parentUid',
+          'month', 'amount', 'paymentDate', 'method',
+          'receiptNumber', 'notes', 'createdAt'
+        ])
+        && isValidId(data.feeId)
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isValidId(data.parentUid)
+        && isValidMonthStr(data.month)
+        && data.amount is number && data.amount > 0 && data.amount <= 100000
+        && isValidDateStr(data.paymentDate)
+        && (data.method == 'cash' || data.method == 'transfer' || data.method == 'card')
+        && data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 40
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemorization(data) {
+      return data.keys().hasAll([
+          'studentId', 'studentName', 'circleId', 'parentUid',
+          'date', 'surah', 'fromAyah', 'toAyah', 'revision',
+          'rating', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'studentName', 'circleId', 'parentUid',
+          'date', 'surah', 'fromAyah', 'toAyah', 'revision',
+          'rating', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isValidId(data.circleId)
+        && isValidId(data.parentUid)
+        && isValidDateStr(data.date)
+        && data.surah is string && data.surah.size() >= 1 && data.surah.size() <= 80
+        && data.fromAyah is int && data.fromAyah >= 1 && data.fromAyah <= 286
+        && data.toAyah is int && data.toAyah >= data.fromAyah && data.toAyah <= 286
+        && data.revision is string && data.revision.size() <= 200
+        && (data.rating == 'excellent' || data.rating == 'very_good' || data.rating == 'good' || data.rating == 'needs_review')
+        && data.notes is string && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'title', 'body', 'targetType', 'targetId',
+          'targetLabel', 'recipientCount', 'senderUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'body', 'targetType', 'targetId',
+          'targetLabel', 'recipientCount', 'senderUid', 'createdAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && (data.targetType == 'all' || data.targetType == 'circle' || data.targetType == 'parent')
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160
+        && data.recipientCount is int && data.recipientCount >= 0 && data.recipientCount <= 5000
+        && isValidId(data.senderUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInboxNotification(data) {
+      return data.keys().hasAll([
+          'notificationId', 'title', 'body', 'targetType',
+          'targetLabel', 'isRead', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'notificationId', 'title', 'body', 'targetType',
+          'targetLabel', 'isRead', 'createdAt', 'readAt'
+        ])
+        && isValidId(data.notificationId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && (data.targetType == 'all' || data.targetType == 'circle' || data.targetType == 'parent')
+        && data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160
+        && data.isRead is bool
+        && data.createdAt is timestamp
+        && (!('readAt' in data) || data.readAt is timestamp);
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'title', 'date', 'time', 'location',
+          'description', 'isPublished', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'date', 'time', 'location',
+          'description', 'isPublished', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && isValidDateStr(data.date)
+        && data.time is string && data.time.size() <= 20
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 160
+        && data.description is string && data.description.size() <= 1000
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection Rules
+    // ------------------------------------------------------------------
+
+    // Boot connection probe
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Atomic single-admin lock: created strictly once by first verified Google user; never updated or deleted
+    match /settings/admin_lock {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidAdminLock(incoming())
+        && !exists(/databases/$(database)/documents/settings/admin_lock)
+        && incoming().adminUid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().locked == true
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Center settings (admin write, signed-in read)
+    match /settings/center {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isValidCenterSettings(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // Optional console-managed admins allowlist (write-locked from clients)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // User profiles (PII isolated to owner/admin; role is strictly immutable)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Path A: Admin creating parent account
+          (isAdmin() && incoming().role == 'parent')
+          ||
+          // Path B: Parent signing in with Google for first time (locked to role='parent')
+          (isOwner(userId) && isVerifiedEmail() && incoming().role == 'parent' && incoming().email == request.auth.token.email)
+          ||
+          // Path C: Atomic first-admin initialization synchronized with /settings/admin_lock
+          (isOwner(userId)
+            && isVerifiedEmail()
+            && incoming().role == 'admin'
+            && incoming().email == request.auth.token.email
+            && !exists(/databases/$(database)/documents/settings/admin_lock)
+            && existsAfter(/databases/$(database)/documents/settings/admin_lock)
+            && getAfter(/databases/$(database)/documents/settings/admin_lock).data.adminUid == request.auth.uid)
+        );
+      allow update: if isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'updatedAt']))
+          ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin() && existing().role == 'parent';
+
+      // Per-parent notification inbox (owner can only mark as read)
+      match /inbox/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId)
+          && isValidId(notificationId)
+          && isValidInboxNotification(incoming())
+          && incoming().notificationId == notificationId
+          && incoming().isRead == false
+          && incoming().createdAt == request.time
+          && isAdmin();
+        allow update: if isValidId(userId)
+          && isValidId(notificationId)
+          && isValidInboxNotification(incoming())
+          && (
+            (isOwner(userId)
+              && existing().isRead == false
+              && incoming().isRead == true
+              && incoming().readAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt']))
+            ||
+            (isAdmin()
+              && incoming().notificationId == existing().notificationId
+              && incoming().createdAt == existing().createdAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'isRead', 'readAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(notificationId) && isAdmin();
+      }
+    }
+
+    // Parents directory (admin manages; parent can read own entry only)
+    match /parents/{parentId} {
+      allow get: if isValidId(parentId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(parentId)
+        && isValidParentRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(parentId)
+        && isValidParentRecord(incoming())
+        && isAdmin()
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'notes', 'updatedAt']);
+      allow delete: if isValidId(parentId) && isAdmin();
+    }
+
+    // Teachers directory
+    match /teachers/{teacherId} {
+      allow get: if isValidId(teacherId) && (isAdmin() || (isSignedIn() && existing().isActive == true));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.isActive == true);
+      allow create: if isValidId(teacherId)
+        && isValidTeacher(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(teacherId)
+        && isValidTeacher(incoming())
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'specialization', 'notes', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(teacherId) && isAdmin();
+    }
+
+    // Study circles (الحلقات)
+    match /circles/{circleId} {
+      allow get: if isValidId(circleId) && (isAdmin() || (isSignedIn() && existing().isActive == true));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.isActive == true);
+      allow create: if isValidId(circleId)
+        && isValidCircle(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(circleId)
+        && isValidCircle(incoming())
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'teacherName', 'teacherId', 'schedule', 'monthlyFeeDefault', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isValidId(circleId) && isAdmin();
+    }
+
+    // Students (parent reads own children only)
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (isAdmin() || (isSignedIn() && existing().parentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.parentUid == request.auth.uid);
+      allow create: if isValidId(studentId)
+        && isValidStudent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/circles/$(incoming().circleId))
+        && exists(/databases/$(database)/documents/users/$(incoming().parentUid));
+      allow update: if isValidId(studentId)
+        && isValidStudent(incoming())
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'circleId', 'circleName', 'parentUid', 'parentName',
+          'monthlyFee', 'isExempt', 'exemptReason', 'enrollmentDate', 'status', 'updatedAt'
+        ])
+        && exists(/databases/$(database)/documents/circles/$(incoming().circleId))
+        && exists(/databases/$(database)/documents/users/$(incoming().parentUid));
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // Daily attendance (parent reads own children only)
+    match /attendance/{recordId} {
+      allow get: if isValidId(recordId) && (isAdmin() || (isSignedIn() && existing().parentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.parentUid == request.auth.uid);
+      allow create: if isValidId(recordId)
+        && isValidAttendance(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId));
+      allow update: if isValidId(recordId)
+        && isValidAttendance(incoming())
+        && isAdmin()
+        && incoming().studentId == existing().studentId
+        && incoming().date == existing().date
+        && incoming().month == existing().month
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'circleId', 'parentUid', 'status', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // Monthly fees ledger (parent reads own children only)
+    match /fees/{feeId} {
+      allow get: if isValidId(feeId) && (isAdmin() || (isSignedIn() && existing().parentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.parentUid == request.auth.uid);
+      allow create: if isValidId(feeId)
+        && isValidFee(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId));
+      allow update: if isValidId(feeId)
+        && isValidFee(incoming())
+        && isAdmin()
+        && incoming().studentId == existing().studentId
+        && incoming().month == existing().month
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'circleId', 'parentUid', 'amountDue', 'amountPaid',
+          'isExempt', 'exemptReason', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(feeId) && isAdmin();
+    }
+
+    // Payment receipts (atomic sync with fee ledger)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && existing().parentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.parentUid == request.auth.uid);
+      allow create: if isValidId(paymentId)
+        && isValidPayment(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin()
+        && existsAfter(/databases/$(database)/documents/fees/$(incoming().feeId))
+        && getAfter(/databases/$(database)/documents/fees/$(incoming().feeId)).data.amountPaid >= incoming().amount;
+      allow update: if false;
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // Memorization & revision logs (parent reads own children only)
+    match /memorization/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || (isSignedIn() && existing().parentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.parentUid == request.auth.uid);
+      allow create: if isValidId(logId)
+        && isValidMemorization(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId));
+      allow update: if isValidId(logId)
+        && isValidMemorization(incoming())
+        && isAdmin()
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'circleId', 'parentUid', 'date', 'surah',
+          'fromAyah', 'toAyah', 'revision', 'rating', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // Admin broadcast notification history
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    // Center events
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (isAdmin() || (isSignedIn() && existing().isPublished == true));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.isPublished == true);
+      allow create: if isValidId(eventId)
+        && isValidEvent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(eventId)
+        && isValidEvent(incoming())
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'date', 'time', 'location', 'description', 'isPublished', 'updatedAt'
+        ]);
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+  }
+}
